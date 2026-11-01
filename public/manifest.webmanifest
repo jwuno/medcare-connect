@@ -1,0 +1,12 @@
+{
+  "name": "MACMS - PSWDO Medical Assistance",
+  "short_name": "MACMS",
+  "start_url": "/applicant/login",
+  "display": "standalone",
+  "background_color": "#f3f4f6",
+  "theme_color": "#9f1d20",
+  "description": "Applicant portal for the PSWDO Medical Assistance Case Management System",
+  "icons": [
+    {"src": "/images/pswdo-logo.jpg", "sizes": "512x512", "type": "image/jpeg", "purpose": "any"}
+  ]
+}

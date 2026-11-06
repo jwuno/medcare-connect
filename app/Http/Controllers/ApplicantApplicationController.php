@@ -61,18 +61,46 @@ class ApplicantApplicationController extends Controller
         $funded = $client->applications->whereNotNull('assistance_received_at')->sortByDesc('assistance_received_at')->first();
         $nextDate = $funded?->nextReapplicationDate();
         $active = $client->applications->contains(fn ($item) => in_array($item->status, ['submitted','checking','for_compliance','rechecking','verified','approved_for_endorsement'], true) || ($item->status === 'pgo_funding' && ! $item->assistance_received_at));
-        $unresolved = $client->applications->contains(fn ($item) => $item->unresolved_case);
         $latestSelfApplication = $client->applications->where('user_id', $user->id)->where('relationship_to_client', 'Self')->sortByDesc('created_at')->first();
         $selfIdentityKey = hash('sha256', mb_strtolower(preg_replace('/\\s+/', ' ', trim($client->full_name))).'|'.$client->birthdate?->format('Y-m-d').'|'.$client->sex);
         $representativeRestriction = Application::query()->where(function ($q) use ($user, $selfIdentityKey) { $q->where('representative_user_id', $user->id)->orWhere('representative_identity_key', $selfIdentityKey); })->whereNotNull('assistance_received_at')->where('assistance_received_at', '>', now()->subMonthsNoOverflow(3))->exists();
 
-        if ($active || $unresolved || ($nextDate && now()->lt($nextDate)) || ($latestSelfApplication && $representativeRestriction)) {
+        if ($active || ($nextDate && now()->lt($nextDate)) || ($latestSelfApplication && $representativeRestriction)) {
             return redirect()->route('applicant.portal')->with('error', 'This beneficiary is not yet eligible to reapply.');
         }
 
         return redirect()->route('applicant.application.create', ['client' => $client->id]);
     }
 
+
+    public function cancel(Application $application): RedirectResponse
+    {
+        $user = Auth::guard('applicant')->user();
+        abort_unless($user && (int) $application->user_id === (int) $user->id, 403);
+
+        $allowed = ['submitted', 'checking', 'for_compliance', 'rechecking', 'verified'];
+        if (! in_array($application->status, $allowed, true)) {
+            return back()->with('error', 'This application can no longer be cancelled through the applicant portal.');
+        }
+
+        DB::transaction(function () use ($application, $user) {
+            $locked = Application::whereKey($application->id)->lockForUpdate()->firstOrFail();
+            if (! in_array($locked->status, ['submitted', 'checking', 'for_compliance', 'rechecking', 'verified'], true)) {
+                abort(409, 'The application status changed. Refresh and try again.');
+            }
+            $from = $locked->status;
+            $locked->update(['status' => 'cancelled']);
+            $locked->statusHistories()->create([
+                'user_id' => $user->id,
+                'from_status' => $from,
+                'to_status' => 'cancelled',
+                'action' => 'Applicant cancelled application',
+                'remarks' => 'The applicant voluntarily cancelled this application through the Applicant Portal.',
+            ]);
+        });
+
+        return redirect()->route('applicant.portal')->with('success', 'Your application has been cancelled. You may submit a new application when the beneficiary is eligible.');
+    }
 
     public function confirmAssistance(Request $request, Application $application): RedirectResponse
     {
@@ -504,9 +532,6 @@ class ApplicantApplicationController extends Controller
             $activeStatuses = ['submitted', 'checking', 'for_compliance', 'rechecking', 'verified', 'approved_for_endorsement'];
             if ($client->applications()->where(function ($query) use ($activeStatuses) { $query->whereIn('status', $activeStatuses)->orWhere(fn ($q) => $q->where('status', 'pgo_funding')->whereNull('assistance_received_at')); })->exists()) {
                 throw ValidationException::withMessages(['client_mode' => 'This beneficiary already has an application that is still being processed. Resolve the existing application before submitting another.']);
-            }
-            if ($client->applications()->where('unresolved_case', true)->exists()) {
-                throw ValidationException::withMessages(['client_mode' => 'This beneficiary has an unresolved case. Authorized PSWDO personnel must resolve it before a new application can be submitted.']);
             }
             $latestFunding = $client->applications()->whereNotNull('assistance_received_at')->latest('assistance_received_at')->first();
             if ($latestFunding?->nextReapplicationDate() && now()->lt($latestFunding->nextReapplicationDate())) {

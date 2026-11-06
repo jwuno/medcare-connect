@@ -6,6 +6,7 @@ use App\Models\Application;
 use App\Models\ApplicationDocument;
 use App\Models\AuditLog;
 use App\Models\User;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -18,7 +19,7 @@ class PersonnelApplicationDocumentController extends Controller
         Request $request,
         Application $application,
         ApplicationDocument $document
-    ): RedirectResponse {
+    ): JsonResponse|RedirectResponse {
         /** @var User|null $personnel */
         $personnel = Auth::guard('personnel')->user();
 
@@ -27,7 +28,15 @@ class PersonnelApplicationDocumentController extends Controller
         }
 
         if ($document->status === 'replaced') {
-            return back()->withErrors(['document' => 'This is a historical file version and cannot be reviewed again.']);
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => 'This is a historical file version and cannot be reviewed again.',
+                ], 409);
+            }
+
+            return back()->withErrors([
+                'document' => 'This is a historical file version and cannot be reviewed again.',
+            ]);
         }
 
         // Only personnel assigned to this case may review its documents.
@@ -35,6 +44,12 @@ class PersonnelApplicationDocumentController extends Controller
             ! in_array($personnel->role, ['personnel', 'supervisor'], true)
             || (int) $application->assigned_social_worker_id !== (int) $personnel->id
         ) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => 'You must be assigned to this case to review its documents.',
+                ], 403);
+            }
+
             return back()->withErrors([
                 'document' => 'You must be assigned to this case to review its documents.',
             ]);
@@ -49,6 +64,12 @@ class PersonnelApplicationDocumentController extends Controller
         ];
 
         if (! in_array($application->status, $editableStatuses, true)) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => 'Document statuses are locked because this application has moved beyond the checking stage.',
+                ], 409);
+            }
+
             return back()->withErrors([
                 'document' => 'Document statuses are locked because this application has moved beyond the checking stage.',
             ]);
@@ -57,7 +78,7 @@ class PersonnelApplicationDocumentController extends Controller
         $data = $request->validate([
             'status' => [
                 'required',
-                Rule::in(['pending', 'verified', 'for_compliance']),
+                Rule::in(['verified', 'for_compliance']),
             ],
             'remarks' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -66,8 +87,19 @@ class PersonnelApplicationDocumentController extends Controller
             $data['status'] === 'for_compliance'
             && blank($data['remarks'])
         ) {
+            $message = 'Provide clear instructions explaining what the applicant needs to correct.';
+
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message' => $message,
+                    'errors' => [
+                        'remarks' => [$message],
+                    ],
+                ], 422);
+            }
+
             return back()->withErrors([
-                'remarks' => 'Provide clear instructions explaining what the applicant needs to correct.',
+                'remarks' => $message,
             ]);
         }
 
@@ -103,6 +135,7 @@ class PersonnelApplicationDocumentController extends Controller
             if ($lockedDocument->status === 'replaced') {
                 abort(409, 'Historical document versions cannot be reviewed again.');
             }
+
             $previousDocumentStatus = $lockedDocument->status;
             $previousApplicationStatus = $lockedApplication->status;
 
@@ -124,7 +157,10 @@ class PersonnelApplicationDocumentController extends Controller
                 \App\Models\AdditionalDocumentRequest::query()
                     ->where('fulfilled_by_document_id', $lockedDocument->id)
                     ->where('status', 'submitted')
-                    ->update(['status' => 'fulfilled', 'fulfilled_at' => now()]);
+                    ->update([
+                        'status' => 'fulfilled',
+                        'fulfilled_at' => now(),
+                    ]);
             }
 
             // Exclude historical uploads that have been replaced.
@@ -176,7 +212,13 @@ class PersonnelApplicationDocumentController extends Controller
                     )
             );
 
-            $hasIndigency = $currentDocuments->contains(fn (ApplicationDocument $item) => str_contains(strtolower(trim($item->document_type)), 'certificate of indigency'));
+            $hasIndigency = $currentDocuments->contains(
+                fn (ApplicationDocument $item) =>
+                    str_contains(
+                        strtolower(trim($item->document_type)),
+                        'certificate of indigency'
+                    )
+            );
 
             $hasAllRequiredCategories =
                 $hasMedicalCertificate
@@ -204,17 +246,21 @@ class PersonnelApplicationDocumentController extends Controller
                     true
                 )
             ) {
-                // Keep the case in the rechecking stage until all current
-                // documents have passed review.
+                // Keep the case in rechecking until all current documents pass review.
                 $nextApplicationStatus = 'rechecking';
             } else {
                 $nextApplicationStatus = 'checking';
             }
 
-            if ($nextApplicationStatus !== $previousApplicationStatus || $nextApplicationStatus === 'for_compliance') {
+            if (
+                $nextApplicationStatus !== $previousApplicationStatus
+                || $nextApplicationStatus === 'for_compliance'
+            ) {
                 $lockedApplication->update([
                     'status' => $nextApplicationStatus,
-                    'compliance_requested_at' => $nextApplicationStatus === 'for_compliance' ? now() : $lockedApplication->compliance_requested_at,
+                    'compliance_requested_at' => $nextApplicationStatus === 'for_compliance'
+                        ? now()
+                        : $lockedApplication->compliance_requested_at,
                 ]);
 
                 $lockedApplication->statusHistories()->create([
@@ -246,29 +292,88 @@ class PersonnelApplicationDocumentController extends Controller
             ]);
         });
 
-        return back()->with(
-            'document_success',
-            'Document status updated. The application workflow status was checked and updated.'
-        );
+        $application->refresh();
+        $document->refresh();
+
+        $statusLabels = [
+            'submitted' => 'Pending for Checking',
+            'checking' => 'Checking Application',
+            'for_compliance' => 'For Compliance',
+            'rechecking' => 'Pending for Rechecking',
+            'verified' => 'Verified',
+            'approved_for_endorsement' => 'Approved for Endorsement to PGO',
+            'pgo_funding' => 'Awaiting for Assistance Release',
+            'cancelled' => 'Cancelled',
+            'expired' => 'Expired',
+        ];
+
+        $message = 'Document status updated. The application workflow status was checked and updated.';
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'message' => $message,
+                'document_id' => $document->id,
+                'document_status' => $document->status,
+                'document_status_label' => ucfirst(
+                    str_replace('_', ' ', $document->status)
+                ),
+                'remarks' => $document->remarks,
+                'application_status' => $application->status,
+                'application_status_label' => $statusLabels[$application->status]
+                    ?? $application->personnelStatus(),
+            ]);
+        }
+
+        return back()->with('document_success', $message);
     }
-    public function requestAdditional(Request $request, Application $application): RedirectResponse
-    {
+
+    public function requestAdditional(
+        Request $request,
+        Application $application
+    ): RedirectResponse {
         /** @var User|null $personnel */
         $personnel = Auth::guard('personnel')->user();
-        if (! $personnel || ! in_array($personnel->role, ['personnel', 'supervisor'], true)) abort(403);
+
+        if (! $personnel || ! in_array($personnel->role, ['personnel', 'supervisor'], true)) {
+            abort(403);
+        }
+
         if ((int) $application->assigned_social_worker_id !== (int) $personnel->id) {
-            return back()->withErrors(['additional_document' => 'Only the personnel assigned to this case may request an additional document.']);
+            return back()->withErrors([
+                'additional_document' => 'Only the personnel assigned to this case may request an additional document.',
+            ]);
         }
-        if (! in_array($application->status, ['submitted', 'checking', 'for_compliance', 'rechecking'], true)) {
-            return back()->withErrors(['additional_document' => 'Additional documents can only be requested during checking or compliance.']);
+
+        if (! in_array($application->status, [
+            'submitted',
+            'checking',
+            'for_compliance',
+            'rechecking',
+        ], true)) {
+            return back()->withErrors([
+                'additional_document' => 'Additional documents can only be requested during checking or compliance.',
+            ]);
         }
+
         $data = $request->validate([
             'document_name' => ['required', 'string', 'max:150'],
             'reason' => ['required', 'string', 'min:5', 'max:2000'],
         ]);
+
         DB::transaction(function () use ($application, $personnel, $data, $request) {
-            $locked = Application::whereKey($application->id)->lockForUpdate()->firstOrFail();
-            if (! in_array($locked->status, ['submitted', 'checking', 'for_compliance', 'rechecking'], true)) abort(409, 'This application is locked for document requests.');
+            $locked = Application::whereKey($application->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! in_array($locked->status, [
+                'submitted',
+                'checking',
+                'for_compliance',
+                'rechecking',
+            ], true)) {
+                abort(409, 'This application is locked for document requests.');
+            }
+
             $locked->additionalDocumentRequests()->create([
                 'requested_by' => $personnel->id,
                 'document_name' => trim($data['document_name']),
@@ -276,12 +381,38 @@ class PersonnelApplicationDocumentController extends Controller
                 'status' => 'requested',
                 'requested_at' => now(),
             ]);
-            $from = $locked->status;
-            $locked->update(['status' => 'for_compliance', 'compliance_requested_at' => now()]);
-            $locked->statusHistories()->create(['user_id' => $personnel->id, 'from_status' => $from, 'to_status' => 'for_compliance', 'action' => 'Additional document requested', 'remarks' => trim($data['reason'])]);
-            AuditLog::create(['user_id' => $personnel->id, 'event' => 'application.additional_document_requested', 'target_type' => 'application', 'target_id' => $locked->id, 'metadata' => ['document_name' => trim($data['document_name']), 'reason' => trim($data['reason'])], 'ip_address' => $request->ip()]);
-        });
-        return back()->with('document_success', 'Specific additional document request saved and sent to the applicant.');
-    }
 
+            $from = $locked->status;
+
+            $locked->update([
+                'status' => 'for_compliance',
+                'compliance_requested_at' => now(),
+            ]);
+
+            $locked->statusHistories()->create([
+                'user_id' => $personnel->id,
+                'from_status' => $from,
+                'to_status' => 'for_compliance',
+                'action' => 'Additional document requested',
+                'remarks' => trim($data['reason']),
+            ]);
+
+            AuditLog::create([
+                'user_id' => $personnel->id,
+                'event' => 'application.additional_document_requested',
+                'target_type' => 'application',
+                'target_id' => $locked->id,
+                'metadata' => [
+                    'document_name' => trim($data['document_name']),
+                    'reason' => trim($data['reason']),
+                ],
+                'ip_address' => $request->ip(),
+            ]);
+        });
+
+        return back()->with(
+            'document_success',
+            'Specific additional document request saved and sent to the applicant.'
+        );
+    }
 }

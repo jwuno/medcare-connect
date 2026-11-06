@@ -39,9 +39,9 @@ class ApplicantPwaController extends Controller
             if ($app->status === 'pgo_funding' && ! $app->assistance_received_at) {
                 return ['title' => 'Assistance receipt confirmation required', 'message' => "Please wait for the PGO to call. Once {$app->client->full_name} has actually received assistance for {$app->reference_number}, confirm receipt in your dashboard to start the three-month reapplication period.", 'date' => $app->updated_at];
             }
-            if (in_array($app->status, ['submitted', 'for_compliance'], true)) {
-                $deadline = $app->status === 'for_compliance' ? $app->compliance_requested_at?->copy()->addDays(7) : $app->submitted_at?->copy()->addDays(7);
-                return ['title' => 'Application action deadline', 'message' => "Application {$app->reference_number} for {$app->client->full_name} is subject to a seven-day deadline. Current deadline: ".($deadline?->format('M d, Y h:i A') ?? 'Not available').'.', 'date' => $app->updated_at];
+            if ($app->status === 'for_compliance') {
+                $deadline = $app->compliance_requested_at?->copy()->addDays(7);
+                return ['title' => 'Compliance documents required', 'message' => "Submit the requested documents for {$app->reference_number} by ".($deadline?->format('M d, Y h:i A') ?? 'the stated deadline').'.', 'date' => $app->updated_at];
             }
             return ['title' => $app->applicantStatus(), 'message' => "Application {$app->reference_number} for {$app->client->full_name} is currently {$app->applicantStatus()}.", 'date' => $app->updated_at];
         });

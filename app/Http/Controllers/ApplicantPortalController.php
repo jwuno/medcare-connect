@@ -35,7 +35,7 @@ class ApplicantPortalController extends Controller
                 'client' => $client,
                 'latest' => $latest,
                 'nextDate' => $nextDate,
-                'eligible' => ($nextDate ? now()->gte($nextDate) : true) && ! $client->applications()->where(function ($q) { $q->whereIn('status', ['submitted','checking','for_compliance','rechecking','verified','approved_for_endorsement'])->orWhere(fn ($stage) => $stage->where('status', 'pgo_funding')->whereNull('assistance_received_at')); })->exists() && ! $client->applications()->where('unresolved_case', true)->exists() && ! ($latestSelfApplication && $representativeRestriction),
+                'eligible' => ($nextDate ? now()->gte($nextDate) : true) && ! $client->applications()->where(function ($q) { $q->whereIn('status', ['submitted','checking','for_compliance','rechecking','verified','approved_for_endorsement'])->orWhere(fn ($stage) => $stage->where('status', 'pgo_funding')->whereNull('assistance_received_at')); })->exists() && ! ($latestSelfApplication && $representativeRestriction),
             ];
         });
 

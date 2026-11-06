@@ -60,6 +60,7 @@ Route::middleware(['auth:applicant', 'password.change'])->group(function () {
         ->name('applicant.application.store');
 
     Route::post('/applicant/application/{application}/confirm-assistance', [ApplicantApplicationController::class, 'confirmAssistance'])->name('applicant.application.confirm-assistance');
+    Route::post('/applicant/application/{application}/cancel', [ApplicantApplicationController::class, 'cancel'])->name('applicant.application.cancel');
 
     Route::get('/applicant/application/{application}/compliance', [ApplicantApplicationController::class, 'compliance'])
         ->name('applicant.application.compliance');
@@ -143,9 +144,6 @@ Route::middleware(['personnel', 'password.change'])->group(function () {
 
     Route::post('/personnel/applications/{application}/assistance-confirmation', [PersonnelApplicationStatusController::class, 'correctAssistanceConfirmation'])
         ->name('personnel.applications.assistance-confirmation');
-
-    Route::post('/personnel/applications/{application}/unresolved-case', [PersonnelApplicationStatusController::class, 'updateUnresolvedCase'])
-        ->name('personnel.applications.unresolved-case.update');
 
     Route::post('/personnel/applications/{application}/assignment', [PersonnelCaseAssignmentController::class, 'update'])
         ->name('personnel.applications.assignment.update');
